@@ -1,0 +1,10 @@
+node_modules/
+data/*.db
+data/*.db-wal
+data/*.db-shm
+data/uploads/
+data/backups/
+_backup_v1/
+.env
+__pycache__/
+.pytest_cache/

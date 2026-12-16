@@ -1,0 +1,547 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Exam Auto-Grader Pro — Enterprise OMR SaaS</title>
+  <link rel="stylesheet" href="/styles.css" />
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+</head>
+<body>
+  <!-- Auth & SaaS Organization Registration Modal -->
+  <div id="authModal" class="modal" role="dialog" aria-modal="true" aria-labelledby="authTitle">
+    <div class="auth-card">
+      <div class="brand" style="margin-bottom:14px;">
+        <div class="brand-icon">✓</div>
+        <div>
+          <h1 id="authTitle">Exam Auto-Grader SaaS</h1>
+          <p class="subtitle">Multi-Tenant OMR Grading • AI Key Extraction • Verified Results</p>
+        </div>
+      </div>
+
+      <div class="auth-tabs">
+        <button id="tabBtnSignIn" class="btn btn-small btn-primary" type="button">Sign In</button>
+        <button id="tabBtnRegister" class="btn btn-small" type="button">New Organization</button>
+      </div>
+
+      <div id="signInPane">
+        <div class="quick-login-box">
+          <p class="quick-label">Quick Start (1-Click)</p>
+          <button id="btnQuickTeacher" type="button" class="btn btn-primary btn-lg" style="width:100%;justify-content:center;">
+            Continue as Teacher / Examiner
+          </button>
+          <button id="btnQuickAdmin" type="button" class="btn btn-secondary" style="width:100%;justify-content:center;">
+            Sign in as Admin
+          </button>
+        </div>
+
+        <details class="manual-login-details">
+          <summary>Or sign in with username &amp; password</summary>
+          <form id="loginForm" class="auth-form" style="margin-top:10px;">
+            <label>Username <input type="text" id="loginUsername" required autocomplete="username" placeholder="Username" /></label>
+            <label>Password <input type="password" id="loginPassword" required autocomplete="current-password" placeholder="Password" /></label>
+            <div id="loginError" class="error-banner hidden"></div>
+            <button type="submit" class="btn btn-primary" style="width:100%;justify-content:center;">Sign In</button>
+          </form>
+        </details>
+      </div>
+
+      <div id="registerPane" class="hidden">
+        <form id="registerForm" class="auth-form">
+          <label>Organization Name <input type="text" id="regOrgName" required placeholder="e.g. Apex Coaching Academy" /></label>
+          <label>Your Full Name <input type="text" id="regFullName" required placeholder="e.g. Dr. Priya Sharma" /></label>
+          <label>Username <input type="text" id="regUsername" required minlength="3" placeholder="e.g. priya_admin" /></label>
+          <label>Email <input type="email" id="regEmail" placeholder="priya@academy.org" /></label>
+          <label>Password <input type="password" id="regPassword" required minlength="6" placeholder="Min 6 characters" /></label>
+          <div id="registerError" class="error-banner hidden"></div>
+          <button type="submit" class="btn btn-primary btn-lg" style="width:100%;justify-content:center;">Create Organization &amp; Start</button>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- Top Header -->
+  <header class="topbar">
+    <div class="topbar-left">
+      <button id="btnToggleNav" class="btn btn-small mobile-only" aria-label="Menu">☰ Menu</button>
+      <div class="brand">
+        <div class="brand-icon">✓</div>
+        <div>
+          <h1>Exam Auto-Grader SaaS</h1>
+          <p class="subtitle" id="orgHeaderLabel">Multi-Tenant OMR &amp; Answer Key Platform</p>
+        </div>
+      </div>
+    </div>
+    <div class="topbar-right">
+      <span id="serviceStatusBadge" class="status-pill">Checking services...</span>
+      <span id="groqStatusBadge" class="status-pill">Groq: Checking...</span>
+      <span id="userBadge" class="user-badge hidden"></span>
+      <button id="btnLogout" class="btn btn-small hidden">Sign Out</button>
+    </div>
+  </header>
+
+  <div class="app-shell">
+    <!-- Left Navigation -->
+    <nav id="sideNav" class="sidenav" aria-label="Main Menu">
+      <div class="nav-group-title">GRADING</div>
+      <button class="nav-item active" data-view="scanner">📄 Grade a Paper</button>
+      <button class="nav-item" data-view="batch">📚 Bulk Upload &amp; Monitor</button>
+      <button class="nav-item" data-view="review">🔍 Manual Review Queue <span id="reviewBadge" class="pill-count hidden">0</span></button>
+      <button class="nav-item" data-view="keys">🔑 Answer Keys &amp; AI Extract</button>
+
+      <div class="nav-group-title" style="margin-top:12px;">RESULTS &amp; EXPORTS</div>
+      <button class="nav-item" data-view="gradebook">🏆 Results &amp; Rankings</button>
+      <button class="nav-item" data-view="analytics">📊 Analytics &amp; Exports</button>
+
+      <div class="nav-group-title" style="margin-top:12px;">ORGANIZATION</div>
+      <button class="nav-item" data-view="dashboard">🏢 Org Dashboard</button>
+      <button class="nav-item" data-view="templates">⚙️ Sheet Calibration</button>
+      <button class="nav-item" data-view="settings">👥 Team, Plan &amp; Backups</button>
+    </nav>
+
+    <main class="main-area">
+      <!-- VIEW 1: GRADE A PAPER -->
+      <section id="view-scanner" class="view active">
+        <div class="steps-banner">
+          <div class="step-chip"><span>1</span> Pick Exam &amp; Sheet Type</div>
+          <div class="step-chip"><span>2</span> Upload Photo/PDF, Camera, or Try Demo</div>
+          <div class="step-chip"><span>3</span> Review Score &amp; Click Any Mark to Fix</div>
+        </div>
+
+        <div class="scanner-grid">
+          <div class="scanner-left card">
+            <h3>Step 1: Choose Exam</h3>
+            <label class="field-label">Examination <select id="scanExamSelect"></select></label>
+            <label class="field-label">
+              Paper Type
+              <select id="scanModeSelect">
+                <option value="omr" selected>Bubble Sheet (OpenCV OMR)</option>
+                <option value="ocr">Written Text (OCR Short Answer)</option>
+              </select>
+            </label>
+            <label class="field-label" id="tplSelectWrap">OMR Layout <select id="scanTemplateSelect"></select></label>
+
+            <hr class="sep" />
+            <h3>Step 2: Add Paper</h3>
+            <div class="action-stack">
+              <label class="btn btn-primary btn-lg file-btn" style="justify-content:center;">
+                📤 Upload Photo / PDF
+                <input type="file" id="scanFileInput" accept="image/*,.pdf,application/pdf" multiple hidden />
+              </label>
+              <button id="btnOpenCamera" class="btn btn-secondary">📷 Camera Capture</button>
+              <button id="btnSampleOmr" class="btn btn-secondary">✨ Try Demo Paper</button>
+              <button id="btnSampleTiltedOmr" class="btn btn-secondary">📱 Try Tilted Phone Demo</button>
+              <button id="btnPrintOmrSheet" class="btn btn-secondary">🖨️ Print Blank Sheet</button>
+            </div>
+
+            <details class="advanced-box">
+              <summary>Display &amp; Zoom Options</summary>
+              <div class="advanced-inner">
+                <label class="field-label">
+                  Photo View
+                  <select id="layerModeSelect">
+                    <option value="warped" selected>Auto-Straightened Paper</option>
+                    <option value="preprocessed">High-Contrast Black &amp; White</option>
+                    <option value="original">Original Photo</option>
+                  </select>
+                </label>
+                <label class="toggle"><input type="checkbox" id="chkShowOverlay" checked /> <span>Show Marks Overlay</span></label>
+                <label class="toggle"><input type="checkbox" id="chkShowExpected" checked /> <span>Highlight Correct Answers</span></label>
+                <label class="field-label">Opacity <input type="range" id="overlayOpacity" min="0.2" max="1" step="0.05" value="0.92" /></label>
+                <div class="btn-group">
+                  <button id="btnZoomOut" class="btn btn-small">Zoom −</button>
+                  <span id="zoomLabel" class="muted" style="align-self:center;">100%</span>
+                  <button id="btnZoomIn" class="btn btn-small">Zoom +</button>
+                  <button id="btnRegrade" class="btn btn-small btn-primary" disabled>Re-Check</button>
+                </div>
+              </div>
+            </details>
+
+            <div class="legend-box">
+              <div><span class="dot green"></span> Correct</div>
+              <div><span class="dot red"></span> Incorrect</div>
+              <div><span class="dot blue"></span> Blank</div>
+              <div><span class="dot orange"></span> Uncertain / Multiple</div>
+            </div>
+          </div>
+
+          <div class="scanner-center" id="dropZone">
+            <div class="stage-topbar">
+              <span id="scanStatusPill" class="status-pill">Ready — upload a sheet or click "Try Demo Paper"</span>
+              <div class="btn-group">
+                <button id="btnExportAnnotated" class="btn btn-small" disabled>Download Annotated PNG</button>
+                <button id="btnExportJson" class="btn btn-small" disabled>Download JSON</button>
+              </div>
+            </div>
+
+            <div class="stage-viewport" id="stageViewport">
+              <div id="emptyStage" class="empty-state">
+                <div class="empty-icon">📄</div>
+                <h2>No Paper Loaded Yet</h2>
+                <p>Drop a student OMR photo/PDF here, or try a demo paper in 1 click.</p>
+                <button id="btnHeroDemo" class="btn btn-primary btn-lg" style="margin-top:14px;">✨ Try Demo Paper Now</button>
+              </div>
+
+              <div id="cameraBox" class="camera-box hidden">
+                <video id="cameraVideo" autoplay playsinline></video>
+                <div class="btn-group" style="margin-top:10px;">
+                  <button id="btnCapturePhoto" class="btn btn-primary">📸 Capture &amp; Grade</button>
+                  <button id="btnCloseCamera" class="btn btn-secondary">Cancel</button>
+                </div>
+              </div>
+
+              <div id="sheetWrapper" class="sheet-wrapper hidden">
+                <img id="sheetImage" alt="Exam Sheet Preview" />
+                <canvas id="overlayCanvas"></canvas>
+
+                <div id="scoreHud" class="score-hud hidden">
+                  <div class="hud-header">
+                    <span class="hud-label">SCORE</span>
+                    <span id="hudGrade" class="hud-grade">-</span>
+                  </div>
+                  <div id="hudScore" class="hud-score">0 / 0</div>
+                  <div id="hudPct" class="hud-pct">0%</div>
+                  <div id="hudMeta" class="hud-breakdown"></div>
+                </div>
+
+                <div id="overridePopover" class="override-popover hidden" role="dialog" aria-label="Change Answer">
+                  <div id="popoverTitle" class="popover-title">Question 1</div>
+                  <div id="popoverDetails" class="muted" style="margin-bottom:6px;"></div>
+                  <input type="text" id="popoverOptionInput" placeholder="Option (e.g. 2 or B)" />
+                  <input type="text" id="popoverReasonInput" placeholder="Reason (optional)" />
+                  <div class="popover-btns">
+                    <button data-status="correct" class="btn btn-small btn-green">✓ Right</button>
+                    <button data-status="partial" class="btn btn-small btn-amber">½ Half</button>
+                    <button data-status="wrong" class="btn btn-small btn-red">✗ Wrong</button>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          <div class="scanner-right card">
+            <h3>Step 3: Save &amp; Review</h3>
+            <div class="student-form">
+              <input type="text" id="studentNameInput" placeholder="Student Name" />
+              <input type="text" id="studentRollInput" placeholder="Roll / Hall Ticket ID" />
+              <input type="text" id="studentSetInput" placeholder="Set / Booklet Code" />
+              <button id="btnSaveSubmission" class="btn btn-primary btn-lg" disabled style="justify-content:center;">
+                💾 Save Grade to Results
+              </button>
+            </div>
+            <div id="duplicateWarn" class="warn-banner hidden"></div>
+            <div id="scanDiagnostics" class="diag-bar hidden"></div>
+            <div id="resultsList" class="results-list">
+              <p class="muted">Scores for each question will appear here.</p>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 2: SERVER-SIDE BULK PROCESSING MONITOR -->
+      <section id="view-batch" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Bulk Sheet Upload &amp; Processing Monitor</h2>
+            <p class="muted">Upload multiple OMR photos or multi-page PDFs. Server background workers grade each sheet independently.</p>
+          </div>
+          <div class="btn-group">
+            <label class="btn btn-primary btn-lg file-btn">
+              📤 Upload Bulk Sheets (Images / PDFs)
+              <input type="file" id="batchFileInput" accept="image/*,.pdf,application/pdf" multiple hidden />
+            </label>
+            <button id="btnRefreshBatches" class="btn btn-secondary">↻ Refresh</button>
+          </div>
+        </div>
+
+        <div id="activeBatchCard" class="card hidden" style="margin-bottom:14px;">
+          <div class="view-header" style="margin-bottom:8px;">
+            <h3 id="activeBatchTitle">Processing Batch...</h3>
+            <button id="btnRetryBatch" class="btn btn-small btn-secondary hidden">Retry Failed Sheets</button>
+          </div>
+          <div class="progress-wrap"><div id="batchProgressBar" class="progress-bar" style="width:0%"></div></div>
+          <div id="batchSummaryText" class="muted" style="margin:8px 0;"></div>
+          <table class="data-table">
+            <thead><tr><th>File / Page</th><th>Status</th><th>Error / Note</th><th>Action</th></tr></thead>
+            <tbody id="batchSheetsBody"></tbody>
+          </table>
+        </div>
+
+        <div class="card">
+          <h3>Recent Upload Batches</h3>
+          <table class="data-table">
+            <thead><tr><th>Batch ID</th><th>Exam</th><th>Status</th><th>Processed</th><th>Failed</th><th>Created</th><th>Inspect</th></tr></thead>
+            <tbody id="batchHistoryBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW 3: MANUAL REVIEW QUEUE -->
+      <section id="view-review" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Manual Review Queue</h2>
+            <p class="muted">Sheets flagged with uncertain, faint, or multiple-marked bubbles stay here until verified.</p>
+          </div>
+          <button id="btnRefreshReview" class="btn btn-secondary">↻ Refresh</button>
+        </div>
+        <div class="card">
+          <table class="data-table">
+            <thead><tr><th>Student</th><th>ID</th><th>Exam</th><th>Score</th><th>Flagged Qs</th><th>Status</th><th>Actions</th></tr></thead>
+            <tbody id="reviewQueueBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW 4: ANSWER KEYS & GROQ AI EXTRACTION -->
+      <section id="view-keys" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Answer Key Intelligence &amp; Verification</h2>
+            <p class="muted">Upload a PDF/image answer key (with optional Groq AI extraction), review flagged items, then confirm &amp; publish.</p>
+          </div>
+          <div class="btn-group">
+            <button id="btnNewExam" class="btn btn-secondary">+ New Exam</button>
+            <button id="btnVerifyKey" class="btn btn-secondary">✓ Verify Key</button>
+            <button id="btnSaveExam" class="btn btn-primary">🚀 Approve &amp; Publish Key</button>
+            <button id="btnDeleteExam" class="btn btn-secondary">Delete</button>
+          </div>
+        </div>
+
+        <!-- Upload Answer Key Box -->
+        <div class="card" style="margin-bottom:14px;">
+          <div class="view-header" style="margin-bottom:8px;">
+            <h3>1. Upload Answer Key Document (PDF, JPG, PNG)</h3>
+            <label class="toggle">
+              <input type="checkbox" id="chkUseGroq" checked />
+              <span>Use Groq AI Extraction Assistance</span>
+            </label>
+          </div>
+          <div class="btn-group" style="align-items:center;">
+            <label class="btn btn-primary file-btn">
+              📄 Upload Answer Key File
+              <input type="file" id="keyExtractInput" accept="image/*,.pdf,application/pdf" hidden />
+            </label>
+            <input type="number" id="keyExpectedTotal" placeholder="Expected Qs (e.g. 200)" style="width:180px;margin-top:0;" />
+            <span id="keyExtractStatus" class="status-pill">No key uploaded yet</span>
+          </div>
+          <div id="keyExtractWarnings" class="warn-banner hidden" style="margin-top:10px;"></div>
+          <div id="keyExtractError" class="error-banner hidden" style="margin-top:10px;"></div>
+          <details id="keyRawDetails" class="advanced-box hidden" style="margin-top:10px;">
+            <summary>View Extracted Document Text (for troubleshooting)</summary>
+            <pre id="keyRawTextPreview" style="white-space:pre-wrap;font-size:11.5px;max-height:180px;overflow:auto;margin-top:8px;"></pre>
+          </details>
+        </div>
+
+        <div class="card key-editor-card">
+          <h3>2. Examination Settings &amp; Answer Key Verification Table</h3>
+          <div class="form-grid-4">
+            <label>Select Exam <select id="keyExamSelect"></select></label>
+            <label>Exam Title <input type="text" id="keyExamName" /></label>
+            <label>Pass Score % <input type="number" id="keyPassThresh" min="0" max="100" value="60" /></label>
+            <label>Wrong Answer Penalty <input type="number" id="keyNegMark" min="0" step="0.25" value="0" /></label>
+          </div>
+          <div class="form-grid-4" style="margin-top:8px;">
+            <label>Unanswered Marks <input type="number" id="keyUnansweredMarks" step="0.25" value="0" /></label>
+            <label>Short Answer Checking
+              <select id="keyMatchMode">
+                <option value="fuzzy">Smart Match + Keywords</option>
+                <option value="keyword">Keywords Only</option>
+                <option value="exact">Exact</option>
+              </select>
+            </label>
+            <label>OMR Template <select id="keyOmrTplSelect"></select></label>
+            <div style="display:flex;align-items:flex-end;">
+              <button id="btnAddKeyQuestion" class="btn btn-secondary">+ Add Question</button>
+            </div>
+          </div>
+          <div id="answerKeyList" class="key-list" style="margin-top:14px;"></div>
+        </div>
+      </section>
+
+      <!-- VIEW 5: RESULTS & RANKINGS -->
+      <section id="view-gradebook" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Results &amp; Student Rankings</h2>
+            <p class="muted">Consolidated student scores, ranks, annotated OMR sheets, and Excel/CSV/PDF exports.</p>
+          </div>
+          <div class="btn-group">
+            <input type="text" id="gradebookSearch" class="search-input" placeholder="Search student or exam..." />
+            <button id="btnExportXlsx" class="btn btn-primary">📊 Excel (.xlsx)</button>
+            <button id="btnExportPdf" class="btn btn-secondary">📑 PDF Report</button>
+            <button id="btnExportCsv" class="btn btn-secondary">📥 CSV</button>
+          </div>
+        </div>
+        <div class="card">
+          <table class="data-table">
+            <thead>
+              <tr><th>Rank</th><th>Student</th><th>ID</th><th>Exam</th><th>Score</th><th>%</th><th>Grade</th><th>Status</th><th>Review</th><th>Actions</th></tr>
+            </thead>
+            <tbody id="gradebookTableBody"></tbody>
+          </table>
+        </div>
+      </section>
+
+      <!-- VIEW 6: ANALYTICS & EXPORT CENTRE -->
+      <section id="view-analytics" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Analytics &amp; Export Centre</h2>
+            <p class="muted">Real persisted metrics, section-wise performance, item difficulty, and AI trend summary.</p>
+          </div>
+          <div class="btn-group">
+            <select id="analyticsExamFilter" style="width:220px;margin-top:0;"></select>
+            <button id="btnGroqSummary" class="btn btn-accent">✨ Groq AI Summary</button>
+          </div>
+        </div>
+        <div id="groqSummaryBox" class="card hidden" style="margin-bottom:14px;border-color:var(--accent);">
+          <h3>✨ AI Examination Insights (Groq)</h3>
+          <pre id="groqSummaryText" style="white-space:pre-wrap;font-family:inherit;font-size:13px;line-height:1.5;margin-top:6px;"></pre>
+        </div>
+        <div id="analyticsKpis" class="kpi-grid"></div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Question-Wise Accuracy &amp; Difficulty</h3>
+            <div id="itemAnalysisChart" class="item-chart"></div>
+          </div>
+          <div class="card">
+            <h3>Section-Wise &amp; Uncertainty Breakdown</h3>
+            <div id="sectionPerfChart" class="item-chart" style="margin-bottom:12px;"></div>
+            <div id="uncertaintyChart" class="item-chart"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 7: ORGANIZATION DASHBOARD -->
+      <section id="view-dashboard" class="view">
+        <h2>Organization Dashboard</h2>
+        <div id="dashKpis" class="kpi-grid"></div>
+        <div class="two-col">
+          <div class="card">
+            <h3>Recently Graded Papers</h3>
+            <div id="dashRecentList" class="results-list"></div>
+          </div>
+          <div class="card">
+            <h3>Subscription Plan &amp; Monthly Usage</h3>
+            <div id="dashUsageBox" class="results-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 8: SHEET CALIBRATION -->
+      <section id="view-templates" class="view">
+        <div class="view-header">
+          <div>
+            <h2>OMR Sheet Calibration &amp; Layout Studio</h2>
+            <p class="muted">Configure templates, question counts, options, and pixel detection thresholds.</p>
+          </div>
+          <div class="btn-group">
+            <button id="btnNewOmrTpl" class="btn btn-secondary">+ New Layout</button>
+            <button id="btnSaveOmrTpl" class="btn btn-primary">💾 Save Layout</button>
+          </div>
+        </div>
+        <div class="two-col">
+          <div class="card">
+            <label class="field-label">Sheet Layout <select id="calTemplateSelect"></select></label>
+            <label class="field-label">Layout Name <input type="text" id="calTplName" /></label>
+            <div class="form-grid-2">
+              <label class="field-label">Number of Questions <input type="number" id="calQCount" min="1" max="250" value="20" /></label>
+              <label class="field-label">Options <input type="text" id="calOptions" value="A,B,C,D" /></label>
+            </div>
+            <details class="advanced-box" style="margin-top:10px;" open>
+              <summary>Calibration Thresholds</summary>
+              <div class="form-grid-2" style="margin-top:8px;">
+                <label class="field-label">Fill Threshold (0.2–0.8) <input type="number" id="calFillThresh" step="0.02" min="0.2" max="0.8" value="0.45" /></label>
+                <label class="field-label">Blank Threshold (0.05–0.35) <input type="number" id="calBlankThresh" step="0.02" min="0.05" max="0.35" value="0.22" /></label>
+                <label class="field-label">Ambiguous Gap <input type="number" id="calAmbDelta" step="0.02" min="0.04" max="0.35" value="0.14" /></label>
+                <label class="field-label">Min Confidence (0.3–0.9) <input type="number" id="calConfThresh" step="0.02" min="0.3" max="0.9" value="0.58" /></label>
+                <label class="field-label">Circle Radius Scale <input type="number" id="calRadiusScale" step="0.05" min="0.6" max="1.5" value="1.0" /></label>
+                <label class="field-label">Grid Offset X,Y (px) <input type="text" id="calOffsetXY" value="0,0" /></label>
+              </div>
+            </details>
+            <button id="btnPreviewTemplateSheet" class="btn btn-secondary" style="margin-top:12px;">Update Preview</button>
+          </div>
+          <div class="card" style="text-align:center;">
+            <h3>Template Preview</h3>
+            <img id="calPreviewImg" alt="OMR Template Preview" style="max-width:100%;max-height:560px;border-radius:6px;margin-top:8px;" />
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 9: TEAM, SUBSCRIPTION, SETTINGS & BACKUPS -->
+      <section id="view-settings" class="view">
+        <h2>Organization, Users, Subscription &amp; Backups</h2>
+        <div class="two-col">
+          <div class="card">
+            <h3>Organization &amp; Plan</h3>
+            <label class="field-label">Organization Name <input type="text" id="orgNameInput" /></label>
+            <label class="field-label">Subscription Plan <select id="orgPlanSelect"></select></label>
+            <button id="btnSaveOrg" class="btn btn-primary" style="margin-top:8px;">Save Organization</button>
+
+            <hr class="sep" />
+            <h3>Team Members &amp; Roles</h3>
+            <div class="form-grid-2">
+              <input type="text" id="newUsrName" placeholder="Full Name" />
+              <input type="text" id="newUsrUsername" placeholder="Username" />
+              <input type="password" id="newUsrPass" placeholder="Password (min 6)" />
+              <select id="newUsrRole">
+                <option value="examiner">Examiner</option>
+                <option value="reviewer">Reviewer</option>
+                <option value="org_admin">Organization Admin</option>
+              </select>
+            </div>
+            <button id="btnCreateUser" class="btn btn-secondary" style="margin-top:8px;">+ Add Team Member</button>
+            <div id="orgUsersList" class="results-list" style="margin-top:10px;max-height:180px;overflow:auto;"></div>
+          </div>
+
+          <div class="card">
+            <h3>Database Backups</h3>
+            <button id="btnCreateBackup" class="btn btn-primary">💾 Create Backup Now</button>
+            <div id="backupList" class="muted" style="margin:8px 0 14px;"></div>
+
+            <hr class="sep" />
+            <h3>Security Audit Logs</h3>
+            <div id="auditLogList" class="results-list" style="max-height:360px;overflow:auto;"></div>
+          </div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- Student Detail / Annotated Image Modal -->
+  <div id="detailModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3 id="detailModalTitle">Student Report</h3>
+        <div class="btn-group">
+          <button id="btnPrintDetail" class="btn btn-small">🖨️ Print / PDF</button>
+          <button id="btnCloseDetail" class="btn btn-small">Close</button>
+        </div>
+      </div>
+      <div id="detailModalBody" class="modal-body" style="text-align:left;"></div>
+    </div>
+  </div>
+
+  <!-- Printable Blank Sheet Modal -->
+  <div id="printOmrModal" class="modal hidden" role="dialog" aria-modal="true">
+    <div class="modal-card">
+      <div class="modal-header">
+        <h3>Printable Standardized OMR Sheet</h3>
+        <div class="btn-group">
+          <button id="btnDownloadOmrPng" class="btn btn-small btn-primary">Download Image</button>
+          <button id="btnPrintOmrNow" class="btn btn-small">🖨️ Print / PDF</button>
+          <button id="btnCloseOmrModal" class="btn btn-small">Close</button>
+        </div>
+      </div>
+      <div class="modal-body">
+        <img id="printableOmrImg" alt="Printable Sheet" style="max-width:100%;height:auto;" />
+      </div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast hidden" role="status" aria-live="polite"></div>
+
+  <script src="/app.js"></script>
+</body>
+</html>

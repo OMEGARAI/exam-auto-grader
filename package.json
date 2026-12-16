@@ -1,0 +1,17 @@
+{
+  "name": "exam-auto-grader",
+  "version": "2.0.0",
+  "description": "Exam Auto-Grader Pro — OpenCV Photo OMR, OCR/Rubric Grading, SQLite Gradebook & Analytics",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js",
+    "test": "node --test tests/api.test.js tests/groq.test.js"
+  },
+  "dependencies": {
+    "exceljs": "^4.4.0",
+    "express": "^4.21.2",
+    "multer": "^2.0.0",
+    "pdfkit": "^0.21.0",
+    "tesseract.js": "^7.0.0"
+  }
+}

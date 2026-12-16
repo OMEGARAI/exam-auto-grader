@@ -1,0 +1,21 @@
+services:
+  - type: web
+    name: exam-auto-grader-saas
+    runtime: docker
+    plan: free
+    healthCheckPath: /api/health
+    envVars:
+      - key: PORT
+        value: "10000"
+      - key: OMR_SERVICE_URL
+        value: "http://127.0.0.1:8001"
+      - key: BATCH_CONCURRENCY
+        value: "1"
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false
+      - key: DEFAULT_ADMIN_PASSWORD
+        sync: false
+      - key: DEFAULT_TEACHER_PASSWORD
+        sync: false

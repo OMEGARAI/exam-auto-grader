@@ -1,0 +1,70 @@
+{
+  "keys": [
+    {
+      "id": "general-science-101",
+      "name": "General Science 101",
+      "passThreshold": 60,
+      "negativeMarking": 0,
+      "questions": [
+        {
+          "q": 1,
+          "type": "mcq",
+          "answer": "B",
+          "points": 1,
+          "keywords": ""
+        },
+        {
+          "q": 2,
+          "type": "mcq",
+          "answer": "D",
+          "points": 1,
+          "keywords": ""
+        },
+        {
+          "q": 3,
+          "type": "mcq",
+          "answer": "A",
+          "points": 1,
+          "keywords": ""
+        },
+        {
+          "q": 4,
+          "type": "mcq",
+          "answer": "C",
+          "points": 1,
+          "keywords": ""
+        },
+        {
+          "q": 5,
+          "type": "mcq",
+          "answer": "B",
+          "points": 1,
+          "keywords": ""
+        },
+        {
+          "q": 6,
+          "type": "short",
+          "answer": "Photosynthesis",
+          "points": 2,
+          "keywords": "photosynthesis, chlorophyll, sunlight"
+        },
+        {
+          "q": 7,
+          "type": "short",
+          "answer": "Mitochondria",
+          "points": 2,
+          "keywords": "mitochondria, powerhouse, atp"
+        },
+        {
+          "q": 8,
+          "type": "short",
+          "answer": "Newton",
+          "points": 1,
+          "keywords": "newton, isaac newton"
+        }
+      ],
+      "updatedAt": "2026-12-15T05:12:04.960Z"
+    }
+  ],
+  "submissions": []
+}
