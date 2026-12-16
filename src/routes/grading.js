@@ -50,21 +50,19 @@ async function callOmrService(endpoint, formData) {
   return data;
 }
 
-function computeAnalyticsData(db, orgId, examId) {
+async function computeAnalyticsData(db, orgId, examId) {
   const subs = examId
-    ? db
-        .prepare(
-          "SELECT s.*, subj.name AS subject_name FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id LEFT JOIN subjects subj ON subj.id = e.subject_id WHERE s.organization_id = ? AND s.exam_id = ?"
-        )
-        .all(orgId, examId)
-    : db
-        .prepare(
-          "SELECT s.*, subj.name AS subject_name FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id LEFT JOIN subjects subj ON subj.id = e.subject_id WHERE s.organization_id = ?"
-        )
-        .all(orgId);
+    ? await db.all(
+        "SELECT s.*, subj.name AS subject_name FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id LEFT JOIN subjects subj ON subj.id = e.subject_id WHERE s.organization_id = ? AND s.exam_id = ?",
+        orgId, examId
+      )
+    : await db.all(
+        "SELECT s.*, subj.name AS subject_name FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id LEFT JOIN subjects subj ON subj.id = e.subject_id WHERE s.organization_id = ?",
+        orgId
+      );
 
-  const totalExams = db.prepare("SELECT COUNT(*) AS c FROM examinations WHERE organization_id = ?").get(orgId).c;
-  const totalStudents = db.prepare("SELECT COUNT(*) AS c FROM students WHERE organization_id = ?").get(orgId).c;
+  const totalExams = (await db.get("SELECT COUNT(*) AS c FROM examinations WHERE organization_id = ?", orgId)).c;
+  const totalStudents = (await db.get("SELECT COUNT(*) AS c FROM students WHERE organization_id = ?", orgId)).c;
   const pendingReviewCount = subs.filter((s) => s.review_status === "pending_review").length;
 
   if (!subs.length) {
@@ -108,14 +106,13 @@ function computeAnalyticsData(db, orgId, examId) {
 
   const subIds = subs.map((s) => s.id);
   const placeholders = subIds.map(() => "?").join(",");
-  const qRows = db
-    .prepare(
-      `SELECT g.q_num, g.q_type, g.section, g.status, g.earned, g.max_points, r.detected_answer, r.classification
-       FROM grading_results g
-       LEFT JOIN responses r ON r.submission_id = g.submission_id AND r.q_num = g.q_num
-       WHERE g.submission_id IN (${placeholders})`
-    )
-    .all(...subIds);
+  const qRows = await db.all(
+    `SELECT g.q_num, g.q_type, g.section, g.status, g.earned, g.max_points, r.detected_answer, r.classification
+     FROM grading_results g
+     LEFT JOIN responses r ON r.submission_id = g.submission_id AND r.q_num = g.q_num
+     WHERE g.submission_id IN (${placeholders})`,
+    ...subIds
+  );
 
   const qMap = new Map();
   const secMap = new Map();
@@ -198,28 +195,28 @@ router.post(
       const imageHash = crypto.createHash("sha256").update(req.file.buffer).digest("hex");
 
       const examId = req.body.examId || "general-science-101";
-      const exam = db.prepare("SELECT * FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId);
+      const exam = await db.get("SELECT * FROM examinations WHERE id = ? AND organization_id = ?", examId, orgId);
       if (!exam && req.body.examId) {
         return res.status(404).json({ error: "Examination not found in your organization" });
       }
 
       const dup = exam
-        ? db
-            .prepare("SELECT id, student_name, graded_at FROM submissions WHERE image_hash = ? AND exam_id = ? AND organization_id = ?")
-            .get(imageHash, exam.id, orgId)
+        ? await db.get(
+            "SELECT id, student_name, graded_at FROM submissions WHERE image_hash = ? AND exam_id = ? AND organization_id = ?",
+            imageHash, exam.id, orgId
+          )
         : null;
 
-      const templates = db
-        .prepare("SELECT * FROM omr_templates WHERE organization_id = ? OR organization_id = 'org-default'")
-        .all(orgId)
-        .map((t) => ({
-          id: t.id,
-          template_id: t.id,
-          name: t.name,
-          question_count: t.question_count,
-          options: safeJson(t.options_json, ["A", "B", "C", "D"]),
-          calibration: safeJson(t.calibration_json, {}),
-        }));
+      const templates = (
+        await db.all("SELECT * FROM omr_templates WHERE organization_id = ? OR organization_id = 'org-default'", orgId)
+      ).map((t) => ({
+        id: t.id,
+        template_id: t.id,
+        name: t.name,
+        question_count: t.question_count,
+        options: safeJson(t.options_json, ["A", "B", "C", "D"]),
+        calibration: safeJson(t.calibration_json, {}),
+      }));
 
       const requestedTplId = req.body.templateId || exam?.omr_template_id || "std-omr-20";
       const tpl = templates.find((t) => t.id === requestedTplId) || templates[0];
@@ -237,10 +234,12 @@ router.post(
 
       let graded = null;
       if (exam) {
-        const keyRows = db
-          .prepare("SELECT q_num AS q, q_type AS type, section, expected_answer AS answer, points, keywords, rubric_json, partial_credit FROM questions WHERE exam_id = ? ORDER BY q_num ASC")
-          .all(exam.id)
-          .map((q) => ({ ...q, partialCredit: Boolean(q.partial_credit), rubric: safeJson(q.rubric_json, []) }));
+        const keyRows = (
+          await db.all(
+            "SELECT q_num AS q, q_type AS type, section, expected_answer AS answer, points, keywords, rubric_json, partial_credit FROM questions WHERE exam_id = ? ORDER BY q_num ASC",
+            exam.id
+          )
+        ).map((q) => ({ ...q, partialCredit: Boolean(q.partial_credit), rubric: safeJson(q.rubric_json, []) }));
 
         graded = gradeSubmission(omrOut.questions, keyRows, {
           matchMode: req.body.matchMode || exam.match_mode || "fuzzy",
@@ -334,49 +333,61 @@ router.post(
   }
 );
 
-router.get("/batches", requireAuth, (req, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare(
+router.get("/batches", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const rows = await db.all(
       `SELECT b.*, e.name AS exam_name
        FROM upload_batches b
        LEFT JOIN examinations e ON e.id = b.exam_id
        WHERE b.organization_id = ?
        ORDER BY b.created_at DESC
-       LIMIT 50`
-    )
-    .all(getOrgId(req));
-  res.json(rows);
+       LIMIT 50`,
+      getOrgId(req)
+    );
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get("/batches/:id", requireAuth, (req, res) => {
-  const db = getDb();
-  const orgId = getOrgId(req);
-  const batch = db.prepare("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?").get(req.params.id, orgId);
-  if (!batch) return res.status(404).json({ error: "Batch not found" });
-  const sheets = db.prepare("SELECT * FROM uploaded_sheets WHERE batch_id = ? ORDER BY created_at ASC").all(batch.id);
-  res.json({ batch, sheets });
+router.get("/batches/:id", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const orgId = getOrgId(req);
+    const batch = await db.get("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?", req.params.id, orgId);
+    if (!batch) return res.status(404).json({ error: "Batch not found" });
+    const sheets = await db.all("SELECT * FROM uploaded_sheets WHERE batch_id = ? ORDER BY created_at ASC", batch.id);
+    res.json({ batch, sheets });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post(
   "/batches/:id/retry",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER),
-  (req, res) => {
-    const out = retryFailedInBatch(req.params.id, getOrgId(req), req.user.id);
-    res.json({ ok: true, ...out });
+  async (req, res, next) => {
+    try {
+      const out = await retryFailedInBatch(req.params.id, getOrgId(req), req.user.id);
+      res.json({ ok: true, ...out });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
 // ==================== SUBMISSIONS, RANKINGS & REVIEW QUEUE ====================
-router.get("/submissions", requireAuth, (req, res) => {
-  const db = getDb();
-  const orgId = getOrgId(req);
-  const { examId, search = "", reviewStatus = "", limit = 100, offset = 0 } = req.query;
-  const lim = Math.min(500, Math.max(1, Number(limit) || 100));
-  const off = Math.max(0, Number(offset) || 0);
+router.get("/submissions", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const orgId = getOrgId(req);
+    const { examId, search = "", reviewStatus = "", limit = 100, offset = 0 } = req.query;
+    const lim = Math.min(500, Math.max(1, Number(limit) || 100));
+    const off = Math.max(0, Number(offset) || 0);
 
-  let ranked = computeRankedSubmissions(db, orgId, examId || null);
+    let ranked = await computeRankedSubmissions(db, orgId, examId || null);
   if (req.user.role === ROLES.STUDENT) {
     ranked = ranked.filter((s) => s.student_roll === req.user.username || s.student_name === req.user.fullName);
   }
@@ -418,52 +429,58 @@ router.get("/submissions", requireAuth, (req, res) => {
   }));
 
   res.json(sliced);
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get("/review-queue", requireAuth, (req, res) => {
-  const db = getDb();
-  const rows = db
-    .prepare(
+router.get("/review-queue", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const rows = await db.all(
       `SELECT s.*, e.name AS exam_name
        FROM submissions s
        LEFT JOIN examinations e ON e.id = s.exam_id
        WHERE s.organization_id = ? AND (s.review_status = 'pending_review' OR s.uncertainty_count > 0)
-       ORDER BY s.graded_at DESC`
-    )
-    .all(getOrgId(req));
-  res.json(
-    rows.map((s) => ({
-      id: s.id,
-      examId: s.exam_id,
-      examName: s.exam_name || "Exam",
-      studentName: s.student_name,
-      studentId: s.student_roll,
-      earned: s.earned,
-      total: s.total,
-      percentage: s.percentage,
-      uncertaintyCount: s.uncertainty_count,
-      reviewStatus: s.review_status,
-      gradedAt: s.graded_at,
-    }))
-  );
+       ORDER BY s.graded_at DESC`,
+      getOrgId(req)
+    );
+    res.json(
+      rows.map((s) => ({
+        id: s.id,
+        examId: s.exam_id,
+        examName: s.exam_name || "Exam",
+        studentName: s.student_name,
+        studentId: s.student_roll,
+        earned: s.earned,
+        total: s.total,
+        percentage: s.percentage,
+        uncertaintyCount: s.uncertainty_count,
+        reviewStatus: s.review_status,
+        gradedAt: s.graded_at,
+      }))
+    );
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.get("/submissions/:id", requireAuth, (req, res) => {
-  const db = getDb();
-  const sub = db
-    .prepare(
+router.get("/submissions/:id", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const sub = await db.get(
       `SELECT s.*, e.name AS exam_name
        FROM submissions s
        LEFT JOIN examinations e ON e.id = s.exam_id
-       WHERE s.id = ? AND s.organization_id = ?`
-    )
-    .get(req.params.id, getOrgId(req));
-  if (!sub) return res.status(404).json({ error: "Submission not found" });
+       WHERE s.id = ? AND s.organization_id = ?`,
+      req.params.id, getOrgId(req)
+    );
+    if (!sub) return res.status(404).json({ error: "Submission not found" });
 
-  const responses = db.prepare("SELECT * FROM responses WHERE submission_id = ? ORDER BY q_num ASC").all(sub.id);
-  const results = db.prepare("SELECT * FROM grading_results WHERE submission_id = ? ORDER BY q_num ASC").all(sub.id);
-  const overrides = db.prepare("SELECT * FROM manual_overrides WHERE submission_id = ? ORDER BY overridden_at DESC").all(sub.id);
-  const reviews = db.prepare("SELECT * FROM review_records WHERE submission_id = ? ORDER BY created_at DESC").all(sub.id);
+    const responses = await db.all("SELECT * FROM responses WHERE submission_id = ? ORDER BY q_num ASC", sub.id);
+    const results = await db.all("SELECT * FROM grading_results WHERE submission_id = ? ORDER BY q_num ASC", sub.id);
+    const overrides = await db.all("SELECT * FROM manual_overrides WHERE submission_id = ? ORDER BY overridden_at DESC", sub.id);
+    const reviews = await db.all("SELECT * FROM review_records WHERE submission_id = ? ORDER BY created_at DESC", sub.id);
 
   const respMap = new Map(responses.map((r) => [r.q_num, r]));
   const mergedResults = results.map((g) => {
@@ -486,38 +503,49 @@ router.get("/submissions/:id", requireAuth, (req, res) => {
     };
   });
 
-  res.json({
-    ...sub,
-    passed: Boolean(sub.passed),
-    sectionScores: safeJson(sub.section_scores_json, {}),
-    hasAnnotatedImage: Boolean(sub.annotated_path),
-    hasOriginalImage: Boolean(sub.original_path),
-    results: mergedResults,
-    overrides,
-    reviews,
-  });
+    res.json({
+      ...sub,
+      passed: Boolean(sub.passed),
+      sectionScores: safeJson(sub.section_scores_json, {}),
+      hasAnnotatedImage: Boolean(sub.annotated_path),
+      hasOriginalImage: Boolean(sub.original_path),
+      results: mergedResults,
+      overrides,
+      reviews,
+    });
+  } catch (err) {
+    next(err);
+  }
 });
 
 // Tenant-Authorized File Downloads (Original & Annotated Sheet)
-router.get("/submissions/:id/original", requireAuth, (req, res) => {
-  const db = getDb();
-  const sub = db.prepare("SELECT original_path FROM submissions WHERE id = ? AND organization_id = ?").get(req.params.id, getOrgId(req));
-  if (!sub || !sub.original_path || !fs.existsSync(sub.original_path)) {
-    return res.status(404).json({ error: "Original sheet file not found" });
+router.get("/submissions/:id/original", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const sub = await db.get("SELECT original_path FROM submissions WHERE id = ? AND organization_id = ?", req.params.id, getOrgId(req));
+    if (!sub || !sub.original_path || !fs.existsSync(sub.original_path)) {
+      return res.status(404).json({ error: "Original sheet file not found" });
+    }
+    res.sendFile(path.resolve(sub.original_path));
+  } catch (err) {
+    next(err);
   }
-  res.sendFile(path.resolve(sub.original_path));
 });
 
-router.get("/submissions/:id/annotated", requireAuth, (req, res) => {
-  const db = getDb();
-  const sub = db.prepare("SELECT annotated_path FROM submissions WHERE id = ? AND organization_id = ?").get(req.params.id, getOrgId(req));
-  if (!sub || !sub.annotated_path || !fs.existsSync(sub.annotated_path)) {
-    return res.status(404).json({ error: "Annotated sheet image not found" });
+router.get("/submissions/:id/annotated", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    const sub = await db.get("SELECT annotated_path FROM submissions WHERE id = ? AND organization_id = ?", req.params.id, getOrgId(req));
+    if (!sub || !sub.annotated_path || !fs.existsSync(sub.annotated_path)) {
+      return res.status(404).json({ error: "Annotated sheet image not found" });
+    }
+    res.sendFile(path.resolve(sub.annotated_path));
+  } catch (err) {
+    next(err);
   }
-  res.sendFile(path.resolve(sub.annotated_path));
 });
 
-function persistSubmissionTx(db, payload, user, ip) {
+async function persistSubmissionTx(db, payload, user, ip) {
   const orgId = user.organizationId || "org-default";
   const {
     examId,
@@ -537,8 +565,8 @@ function persistSubmissionTx(db, payload, user, ip) {
   } = payload;
 
   const validExam =
-    db.prepare("SELECT * FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId) ||
-    db.prepare("SELECT * FROM examinations WHERE organization_id = ? LIMIT 1").get(orgId);
+    (await db.get("SELECT * FROM examinations WHERE id = ? AND organization_id = ?", examId, orgId)) ||
+    (await db.get("SELECT * FROM examinations WHERE organization_id = ? LIMIT 1", orgId));
   if (!validExam) {
     const err = new Error("No examination exists in your organization");
     err.status = 400;
@@ -552,14 +580,15 @@ function persistSubmissionTx(db, payload, user, ip) {
 
   let linkedStudentId = null;
   if (roll !== "-") {
-    const existingStu = db.prepare("SELECT id FROM students WHERE roll_number = ? AND organization_id = ?").get(roll, orgId);
+    const existingStu = await db.get("SELECT id FROM students WHERE roll_number = ? AND organization_id = ?", roll, orgId);
     if (existingStu) {
       linkedStudentId = existingStu.id;
     } else {
       linkedStudentId = "stu-" + Date.now() + "-" + Math.random().toString(36).slice(2, 5);
-      db.prepare(
-        "INSERT OR IGNORE INTO students (id, organization_id, institution_id, class_id, roll_number, full_name, created_at) VALUES (?, ?, 'inst-default', 'class-10a', ?, ?, ?)"
-      ).run(linkedStudentId, orgId, roll, sName, now);
+      await db.run(
+        "INSERT INTO students (id, organization_id, institution_id, class_id, roll_number, full_name, created_at) VALUES (?, ?, 'inst-default', 'class-10a', ?, ?, ?) ON CONFLICT DO NOTHING",
+        linkedStudentId, orgId, roll, sName, now
+      );
     }
   }
 
@@ -577,10 +606,9 @@ function persistSubmissionTx(db, payload, user, ip) {
   const iCnt = resArr.filter((r) => r.status === "wrong").length;
   const bCnt = resArr.filter((r) => r.status === "blank").length;
 
-  db.prepare(
+  await db.run(
     `INSERT INTO submissions (id, organization_id, exam_id, student_id, student_name, student_roll, set_code, earned, total, percentage, grade, passed, uncertainty_count, alignment_method, image_hash, review_status, annotated_path, correct_count, incorrect_count, blank_count, graded_by, graded_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  ).run(
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     subId,
     orgId,
     validExam.id,
@@ -605,18 +633,15 @@ function persistSubmissionTx(db, payload, user, ip) {
     now
   );
 
-  const insResp = db.prepare(
-    `INSERT INTO responses (id, submission_id, q_num, detected_answer, classification, confidence, fill_percentage, bubble_scores_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  const insGr = db.prepare(
-    `INSERT INTO grading_results (id, submission_id, q_num, q_type, section, expected_answer, earned, max_points, status, requires_review, examiner_approved, ai_assisted, rubric_breakdown_json)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
+  const insRespSql = `INSERT INTO responses (id, submission_id, q_num, detected_answer, classification, confidence, fill_percentage, bubble_scores_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+  const insGrSql = `INSERT INTO grading_results (id, submission_id, q_num, q_type, section, expected_answer, earned, max_points, status, requires_review, examiner_approved, ai_assisted, rubric_breakdown_json)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
   for (const r of resArr) {
     const qNum = Number(r.q);
-    insResp.run(
+    await db.run(
+      insRespSql,
       `${subId}-r${qNum}`,
       subId,
       qNum,
@@ -626,7 +651,8 @@ function persistSubmissionTx(db, payload, user, ip) {
       Number(r.fill_percentage ?? 0),
       JSON.stringify(r.bubble_scores || {})
     );
-    insGr.run(
+    await db.run(
+      insGrSql,
       `${subId}-g${qNum}`,
       subId,
       qNum,
@@ -643,8 +669,8 @@ function persistSubmissionTx(db, payload, user, ip) {
     );
   }
 
-  trackUsage(db, orgId, "sheets_processed", 1);
-  writeAuditLog(db, {
+  await trackUsage(db, orgId, "sheets_processed", 1);
+  await writeAuditLog(db, {
     userId: user.id,
     username: user.username,
     organizationId: orgId,
@@ -661,20 +687,17 @@ router.post(
   "/submissions",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER),
-  (req, res) => {
-    const { earned, total } = req.body || {};
-    if (earned === undefined || total === undefined) {
-      return res.status(400).json({ error: "earned and total are required" });
-    }
-    const db = getDb();
-    db.exec("BEGIN;");
+  async (req, res, next) => {
     try {
-      const entry = persistSubmissionTx(db, req.body, req.user, req.ip);
-      db.exec("COMMIT;");
+      const { earned, total } = req.body || {};
+      if (earned === undefined || total === undefined) {
+        return res.status(400).json({ error: "earned and total are required" });
+      }
+      const db = getDb();
+      const entry = await db.tx((tx) => persistSubmissionTx(tx, req.body, req.user, req.ip));
       res.status(201).json(entry);
     } catch (err) {
-      db.exec("ROLLBACK;");
-      throw err;
+      next(err);
     }
   }
 );
@@ -683,23 +706,23 @@ router.post(
   "/submissions/bulk",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER),
-  (req, res) => {
-    const { submissions } = req.body || {};
-    if (!Array.isArray(submissions) || !submissions.length || submissions.length > 500) {
-      return res.status(400).json({ error: "submissions[] (1-500 items) is required" });
-    }
-    const db = getDb();
-    const entries = [];
-    db.exec("BEGIN;");
+  async (req, res, next) => {
     try {
-      for (const s of submissions) {
-        entries.push(persistSubmissionTx(db, s, req.user, req.ip));
+      const { submissions } = req.body || {};
+      if (!Array.isArray(submissions) || !submissions.length || submissions.length > 500) {
+        return res.status(400).json({ error: "submissions[] (1-500 items) is required" });
       }
-      db.exec("COMMIT;");
+      const db = getDb();
+      const entries = await db.tx(async (tx) => {
+        const out = [];
+        for (const s of submissions) {
+          out.push(await persistSubmissionTx(tx, s, req.user, req.ip));
+        }
+        return out;
+      });
       res.status(201).json({ count: entries.length, entries });
     } catch (err) {
-      db.exec("ROLLBACK;");
-      throw err;
+      next(err);
     }
   }
 );
@@ -708,100 +731,100 @@ router.post(
   "/submissions/:id/override",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER, ROLES.REVIEWER),
-  (req, res) => {
-    const { q, newDetected, newStatus, newEarned, reason } = req.body || {};
-    const qNum = Number(q);
-    if (!Number.isInteger(qNum) || !["correct", "partial", "wrong", "blank"].includes(newStatus)) {
-      return res.status(400).json({ error: "Valid q and newStatus (correct|partial|wrong|blank) required" });
-    }
-
-    const db = getDb();
-    const orgId = getOrgId(req);
-    const sub = db
-      .prepare("SELECT s.*, e.pass_threshold FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id WHERE s.id = ? AND s.organization_id = ?")
-      .get(req.params.id, orgId);
-    if (!sub) return res.status(404).json({ error: "Submission not found" });
-
-    const oldGr = db.prepare("SELECT * FROM grading_results WHERE submission_id = ? AND q_num = ?").get(sub.id, qNum);
-    const oldResp = db.prepare("SELECT * FROM responses WHERE submission_id = ? AND q_num = ?").get(sub.id, qNum);
-    if (!oldGr) return res.status(404).json({ error: `Question ${qNum} not found in submission` });
-
-    const earnedVal =
-      newEarned !== undefined
-        ? Number(newEarned)
-        : newStatus === "correct"
-        ? oldGr.max_points
-        : newStatus === "partial"
-        ? Number((oldGr.max_points * 0.5).toFixed(2))
-        : 0;
-
-    const now = new Date().toISOString();
-    db.exec("BEGIN;");
+  async (req, res, next) => {
     try {
-      db.prepare("UPDATE grading_results SET earned = ?, status = ?, requires_review = 0, examiner_approved = 1 WHERE id = ?").run(
-        earnedVal,
-        newStatus,
-        oldGr.id
-      );
-
-      if (oldResp && newDetected !== undefined) {
-        db.prepare("UPDATE responses SET detected_answer = ?, classification = 'ANSWERED' WHERE id = ?").run(newDetected, oldResp.id);
+      const { q, newDetected, newStatus, newEarned, reason } = req.body || {};
+      const qNum = Number(q);
+      if (!Number.isInteger(qNum) || !["correct", "partial", "wrong", "blank"].includes(newStatus)) {
+        return res.status(400).json({ error: "Valid q and newStatus (correct|partial|wrong|blank) required" });
       }
 
-      db.prepare(
-        `INSERT INTO manual_overrides (id, submission_id, q_num, old_detected, new_detected, old_status, new_status, old_earned, new_earned, reason, overridden_by, overridden_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-      ).run(
-        "ovr-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
-        sub.id,
-        qNum,
-        oldResp?.detected_answer ?? null,
-        newDetected !== undefined ? newDetected : oldResp?.detected_answer ?? null,
-        oldGr.status,
-        newStatus,
-        oldGr.earned,
-        earnedVal,
-        String(reason || "Examiner manual verification"),
-        req.user.id,
-        now
+      const db = getDb();
+      const orgId = getOrgId(req);
+      const sub = await db.get(
+        "SELECT s.*, e.pass_threshold FROM submissions s LEFT JOIN examinations e ON e.id = s.exam_id WHERE s.id = ? AND s.organization_id = ?",
+        req.params.id, orgId
       );
+      if (!sub) return res.status(404).json({ error: "Submission not found" });
 
-      db.prepare(
-        "INSERT INTO review_records (id, organization_id, submission_id, q_num, reviewer_id, decision, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
-      ).run("rev-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), orgId, sub.id, qNum, req.user.id, newStatus, String(reason || ""), now);
+      const oldGr = await db.get("SELECT * FROM grading_results WHERE submission_id = ? AND q_num = ?", sub.id, qNum);
+      const oldResp = await db.get("SELECT * FROM responses WHERE submission_id = ? AND q_num = ?", sub.id, qNum);
+      if (!oldGr) return res.status(404).json({ error: `Question ${qNum} not found in submission` });
 
-      const allGr = db.prepare("SELECT earned, max_points, status, requires_review FROM grading_results WHERE submission_id = ?").all(sub.id);
-      const total = Number(allGr.reduce((s, r) => s + r.max_points, 0).toFixed(2));
-      const earned = Number(allGr.reduce((s, r) => s + r.earned, 0).toFixed(2));
-      const percentage = total > 0 ? Math.round((earned / total) * 100) : 0;
-      const passThresh = sub.pass_threshold ?? 60;
-      const passed = percentage >= passThresh ? 1 : 0;
-      const grade = percentage >= 90 ? "A" : percentage >= 80 ? "B" : percentage >= 70 ? "C" : percentage >= 60 ? "D" : "F";
-      const unc = allGr.filter((r) => r.requires_review).length;
-      const revStatus = unc === 0 ? "approved" : "pending_review";
-      const cCnt = allGr.filter((r) => r.status === "correct").length;
-      const iCnt = allGr.filter((r) => r.status === "wrong").length;
-      const bCnt = allGr.filter((r) => r.status === "blank").length;
+      const earnedVal =
+        newEarned !== undefined
+          ? Number(newEarned)
+          : newStatus === "correct"
+          ? oldGr.max_points
+          : newStatus === "partial"
+          ? Number((oldGr.max_points * 0.5).toFixed(2))
+          : 0;
 
-      db.prepare(
-        "UPDATE submissions SET earned = ?, total = ?, percentage = ?, grade = ?, passed = ?, uncertainty_count = ?, review_status = ?, correct_count = ?, incorrect_count = ?, blank_count = ? WHERE id = ?"
-      ).run(earned, total, percentage, grade, passed, unc, revStatus, cCnt, iCnt, bCnt, sub.id);
+      const now = new Date().toISOString();
+      const out = await db.tx(async (tx) => {
+        await tx.run("UPDATE grading_results SET earned = ?, status = ?, requires_review = 0, examiner_approved = 1 WHERE id = ?",
+          earnedVal, newStatus, oldGr.id
+        );
 
-      writeAuditLog(db, {
-        userId: req.user.id,
-        username: req.user.username,
-        organizationId: orgId,
-        action: "MANUAL_OVERRIDE",
-        resource: `submission:${sub.id}:q${qNum}`,
-        details: { oldStatus: oldGr.status, newStatus, oldEarned: oldGr.earned, newEarned: earnedVal, reason },
-        ip: req.ip,
+        if (oldResp && newDetected !== undefined) {
+          await tx.run("UPDATE responses SET detected_answer = ?, classification = 'ANSWERED' WHERE id = ?", newDetected, oldResp.id);
+        }
+
+        await tx.run(
+          `INSERT INTO manual_overrides (id, submission_id, q_num, old_detected, new_detected, old_status, new_status, old_earned, new_earned, reason, overridden_by, overridden_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          "ovr-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+          sub.id,
+          qNum,
+          oldResp?.detected_answer ?? null,
+          newDetected !== undefined ? newDetected : oldResp?.detected_answer ?? null,
+          oldGr.status,
+          newStatus,
+          oldGr.earned,
+          earnedVal,
+          String(reason || "Examiner manual verification"),
+          req.user.id,
+          now
+        );
+
+        await tx.run(
+          "INSERT INTO review_records (id, organization_id, submission_id, q_num, reviewer_id, decision, notes, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+          "rev-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6), orgId, sub.id, qNum, req.user.id, newStatus, String(reason || ""), now
+        );
+
+        const allGr = await tx.all("SELECT earned, max_points, status, requires_review FROM grading_results WHERE submission_id = ?", sub.id);
+        const total = Number(allGr.reduce((s, r) => s + r.max_points, 0).toFixed(2));
+        const earned = Number(allGr.reduce((s, r) => s + r.earned, 0).toFixed(2));
+        const percentage = total > 0 ? Math.round((earned / total) * 100) : 0;
+        const passThresh = sub.pass_threshold ?? 60;
+        const passed = percentage >= passThresh ? 1 : 0;
+        const grade = percentage >= 90 ? "A" : percentage >= 80 ? "B" : percentage >= 70 ? "C" : percentage >= 60 ? "D" : "F";
+        const unc = allGr.filter((r) => r.requires_review).length;
+        const revStatus = unc === 0 ? "approved" : "pending_review";
+        const cCnt = allGr.filter((r) => r.status === "correct").length;
+        const iCnt = allGr.filter((r) => r.status === "wrong").length;
+        const bCnt = allGr.filter((r) => r.status === "blank").length;
+
+        await tx.run(
+          "UPDATE submissions SET earned = ?, total = ?, percentage = ?, grade = ?, passed = ?, uncertainty_count = ?, review_status = ?, correct_count = ?, incorrect_count = ?, blank_count = ? WHERE id = ?",
+          earned, total, percentage, grade, passed, unc, revStatus, cCnt, iCnt, bCnt, sub.id
+        );
+
+        await writeAuditLog(tx, {
+          userId: req.user.id,
+          username: req.user.username,
+          organizationId: orgId,
+          action: "MANUAL_OVERRIDE",
+          resource: `submission:${sub.id}:q${qNum}`,
+          details: { oldStatus: oldGr.status, newStatus, oldEarned: oldGr.earned, newEarned: earnedVal, reason },
+          ip: req.ip,
+        });
+
+        return { ok: true, earned, total, percentage, grade, passed: Boolean(passed), uncertaintyCount: unc, reviewStatus: revStatus };
       });
-
-      db.exec("COMMIT;");
-      res.json({ ok: true, earned, total, percentage, grade, passed: Boolean(passed), uncertaintyCount: unc, reviewStatus: revStatus });
+      res.json(out);
     } catch (err) {
-      db.exec("ROLLBACK;");
-      throw err;
+      next(err);
     }
   }
 );
@@ -810,23 +833,27 @@ router.post(
   "/submissions/:id/approve-review",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER, ROLES.REVIEWER),
-  (req, res) => {
-    const db = getDb();
-    const orgId = getOrgId(req);
-    const sub = db.prepare("SELECT id FROM submissions WHERE id = ? AND organization_id = ?").get(req.params.id, orgId);
-    if (!sub) return res.status(404).json({ error: "Submission not found" });
+  async (req, res, next) => {
+    try {
+      const db = getDb();
+      const orgId = getOrgId(req);
+      const sub = await db.get("SELECT id FROM submissions WHERE id = ? AND organization_id = ?", req.params.id, orgId);
+      if (!sub) return res.status(404).json({ error: "Submission not found" });
 
-    db.prepare("UPDATE grading_results SET requires_review = 0, examiner_approved = 1 WHERE submission_id = ?").run(sub.id);
-    db.prepare("UPDATE submissions SET uncertainty_count = 0, review_status = 'approved' WHERE id = ?").run(sub.id);
-    writeAuditLog(db, {
-      userId: req.user.id,
-      username: req.user.username,
-      organizationId: orgId,
-      action: "REVIEW_APPROVED",
-      resource: `submission:${sub.id}`,
-      ip: req.ip,
-    });
-    res.json({ ok: true, reviewStatus: "approved" });
+      await db.run("UPDATE grading_results SET requires_review = 0, examiner_approved = 1 WHERE submission_id = ?", sub.id);
+      await db.run("UPDATE submissions SET uncertainty_count = 0, review_status = 'approved' WHERE id = ?", sub.id);
+      await writeAuditLog(db, {
+        userId: req.user.id,
+        username: req.user.username,
+        organizationId: orgId,
+        action: "REVIEW_APPROVED",
+        resource: `submission:${sub.id}`,
+        ip: req.ip,
+      });
+      res.json({ ok: true, reviewStatus: "approved" });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
@@ -834,28 +861,36 @@ router.delete(
   "/submissions/:id",
   requireAuth,
   requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN, ROLES.EXAMINER, ROLES.TEACHER),
-  (req, res) => {
-    const db = getDb();
-    const orgId = getOrgId(req);
-    const info = db.prepare("DELETE FROM submissions WHERE id = ? AND organization_id = ?").run(req.params.id, orgId);
-    if (info.changes === 0) return res.status(404).json({ error: "Submission not found" });
+  async (req, res, next) => {
+    try {
+      const db = getDb();
+      const orgId = getOrgId(req);
+      const info = await db.run("DELETE FROM submissions WHERE id = ? AND organization_id = ?", req.params.id, orgId);
+      if (info.changes === 0) return res.status(404).json({ error: "Submission not found" });
 
-    writeAuditLog(db, {
-      userId: req.user.id,
-      username: req.user.username,
-      organizationId: orgId,
-      action: "SUBMISSION_DELETE",
-      resource: `submission:${req.params.id}`,
-      ip: req.ip,
-    });
-    res.json({ ok: true });
+      await writeAuditLog(db, {
+        userId: req.user.id,
+        username: req.user.username,
+        organizationId: orgId,
+        action: "SUBMISSION_DELETE",
+        resource: `submission:${req.params.id}`,
+        ip: req.ip,
+      });
+      res.json({ ok: true });
+    } catch (err) {
+      next(err);
+    }
   }
 );
 
 // ==================== ANALYTICS, GROQ SUMMARY & EXPORT CENTRE ====================
-router.get("/analytics", requireAuth, (req, res) => {
-  const db = getDb();
-  res.json(computeAnalyticsData(db, getOrgId(req), req.query.examId || null));
+router.get("/analytics", requireAuth, async (req, res, next) => {
+  try {
+    const db = getDb();
+    res.json(await computeAnalyticsData(db, getOrgId(req), req.query.examId || null));
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.post("/analytics/summarize", requireAuth, async (req, res, next) => {
@@ -863,11 +898,11 @@ router.post("/analytics/summarize", requireAuth, async (req, res, next) => {
     const db = getDb();
     const orgId = getOrgId(req);
     const examId = req.body?.examId || null;
-    const analytics = computeAnalyticsData(db, orgId, examId);
+    const analytics = await computeAnalyticsData(db, orgId, examId);
     if (!analytics.count) {
       return res.status(400).json({ error: "No graded submissions available to summarize" });
     }
-    const exam = examId ? db.prepare("SELECT name FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId) : null;
+    const exam = examId ? await db.get("SELECT name FROM examinations WHERE id = ? AND organization_id = ?", examId, orgId) : null;
     const out = await summarizeAnalyticsWithGroq(analytics, exam?.name || "All Examinations");
     res.json({ ok: true, ...out });
   } catch (err) {
@@ -878,11 +913,15 @@ router.post("/analytics/summarize", requireAuth, async (req, res, next) => {
   }
 });
 
-router.get("/exports/csv", requireAuth, (req, res) => {
-  const buf = buildCsvBuffer(getDb(), getOrgId(req), req.query.examId || null);
-  res.setHeader("Content-Type", "text/csv; charset=utf-8");
-  res.setHeader("Content-Disposition", 'attachment; filename="omr-results.csv"');
-  res.send(buf);
+router.get("/exports/csv", requireAuth, async (req, res, next) => {
+  try {
+    const buf = await buildCsvBuffer(getDb(), getOrgId(req), req.query.examId || null);
+    res.setHeader("Content-Type", "text/csv; charset=utf-8");
+    res.setHeader("Content-Disposition", 'attachment; filename="omr-results.csv"');
+    res.send(buf);
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get("/exports/xlsx", requireAuth, async (req, res, next) => {
@@ -890,7 +929,7 @@ router.get("/exports/xlsx", requireAuth, async (req, res, next) => {
     const db = getDb();
     const orgId = getOrgId(req);
     const examId = req.query.examId || null;
-    const analytics = computeAnalyticsData(db, orgId, examId);
+    const analytics = await computeAnalyticsData(db, orgId, examId);
     const buf = await buildExcelBuffer(db, orgId, examId, analytics);
     res.setHeader("Content-Type", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet");
     res.setHeader("Content-Disposition", 'attachment; filename="omr-consolidated-results.xlsx"');
@@ -905,7 +944,7 @@ router.get("/exports/pdf", requireAuth, async (req, res, next) => {
     const db = getDb();
     const orgId = getOrgId(req);
     const examId = req.query.examId || null;
-    const analytics = computeAnalyticsData(db, orgId, examId);
+    const analytics = await computeAnalyticsData(db, orgId, examId);
     const buf = await buildPdfBuffer(db, orgId, examId, analytics);
     res.setHeader("Content-Type", "application/pdf");
     res.setHeader("Content-Disposition", 'attachment; filename="omr-consolidated-report.pdf"');
@@ -916,26 +955,34 @@ router.get("/exports/pdf", requireAuth, async (req, res, next) => {
 });
 
 // ==================== AUDIT LOGS & BACKUPS ====================
-router.get("/audit-logs", requireAuth, requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN), (req, res) => {
-  const db = getDb();
-  const rows =
-    req.user.role === ROLES.SUPER_ADMIN
-      ? db.prepare("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200").all()
-      : db.prepare("SELECT * FROM audit_logs WHERE organization_id = ? ORDER BY created_at DESC LIMIT 200").all(getOrgId(req));
-  res.json(rows);
+router.get("/audit-logs", requireAuth, requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN), async (req, res, next) => {
+  try {
+    const db = getDb();
+    const rows =
+      req.user.role === ROLES.SUPER_ADMIN
+        ? await db.all("SELECT * FROM audit_logs ORDER BY created_at DESC LIMIT 200")
+        : await db.all("SELECT * FROM audit_logs WHERE organization_id = ? ORDER BY created_at DESC LIMIT 200", getOrgId(req));
+    res.json(rows);
+  } catch (err) {
+    next(err);
+  }
 });
 
-router.post("/backup", requireAuth, requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN), (req, res) => {
-  const info = createDatabaseBackup();
-  writeAuditLog(getDb(), {
-    userId: req.user.id,
-    username: req.user.username,
-    organizationId: getOrgId(req),
-    action: "DB_BACKUP",
-    resource: info.filename,
-    ip: req.ip,
-  });
-  res.json({ ok: true, filename: info.filename, sizeBytes: info.sizeBytes });
+router.post("/backup", requireAuth, requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN), async (req, res, next) => {
+  try {
+    const info = await createDatabaseBackup();
+    await writeAuditLog(getDb(), {
+      userId: req.user.id,
+      username: req.user.username,
+      organizationId: getOrgId(req),
+      action: "DB_BACKUP",
+      resource: info.filename || "postgres",
+      ip: req.ip,
+    });
+    res.json({ ok: true, filename: info.filename, sizeBytes: info.sizeBytes, mode: info.mode, message: info.message });
+  } catch (err) {
+    next(err);
+  }
 });
 
 router.get("/backups", requireAuth, requireRoles(ROLES.SUPER_ADMIN, ROLES.ORG_ADMIN, ROLES.INSTITUTION_ADMIN), (req, res) => {

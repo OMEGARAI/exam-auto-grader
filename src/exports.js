@@ -17,22 +17,21 @@ function csvCell(val) {
   return `"${s.replace(/"/g, '""')}"`;
 }
 
-function computeRankedSubmissions(db, orgId, examId) {
+async function computeRankedSubmissions(db, orgId, examId) {
   const clauses = ["s.organization_id = ?"];
   const params = [orgId];
   if (examId) {
     clauses.push("s.exam_id = ?");
     params.push(examId);
   }
-  const rows = db
-    .prepare(
-      `SELECT s.*, e.name AS exam_name
-       FROM submissions s
-       LEFT JOIN examinations e ON e.id = s.exam_id
-       WHERE ${clauses.join(" AND ")}
-       ORDER BY s.earned DESC, s.percentage DESC, s.graded_at ASC`
-    )
-    .all(...params);
+  const rows = await db.all(
+    `SELECT s.*, e.name AS exam_name
+     FROM submissions s
+     LEFT JOIN examinations e ON e.id = s.exam_id
+     WHERE ${clauses.join(" AND ")}
+     ORDER BY s.earned DESC, s.percentage DESC, s.graded_at ASC`,
+    ...params
+  );
 
   // Assign dense/competition rank within exam
   let prevScore = null;
@@ -47,8 +46,8 @@ function computeRankedSubmissions(db, orgId, examId) {
   });
 }
 
-function buildCsvBuffer(db, orgId, examId) {
-  const rows = computeRankedSubmissions(db, orgId, examId);
+async function buildCsvBuffer(db, orgId, examId) {
+  const rows = await computeRankedSubmissions(db, orgId, examId);
   const header = [
     "Rank",
     "Student Name",
@@ -100,8 +99,8 @@ async function buildExcelBuffer(db, orgId, examId, analytics) {
   wb.creator = "Exam Auto-Grader SaaS";
   wb.created = new Date();
 
-  const org = db.prepare("SELECT name FROM organizations WHERE id = ?").get(orgId);
-  const rows = computeRankedSubmissions(db, orgId, examId);
+  const org = await db.get("SELECT name FROM organizations WHERE id = ?", orgId);
+  const rows = await computeRankedSubmissions(db, orgId, examId);
 
   // Sheet 1: Executive Summary
   const sumSheet = wb.addWorksheet("Summary");
@@ -184,10 +183,10 @@ async function buildExcelBuffer(db, orgId, examId, analytics) {
   return wb.xlsx.writeBuffer();
 }
 
-function buildPdfBuffer(db, orgId, examId, analytics) {
+async function buildPdfBuffer(db, orgId, examId, analytics) {
+  const org = await db.get("SELECT name FROM organizations WHERE id = ?", orgId);
+  const rows = await computeRankedSubmissions(db, orgId, examId);
   return new Promise((resolve, reject) => {
-    const org = db.prepare("SELECT name FROM organizations WHERE id = ?").get(orgId);
-    const rows = computeRankedSubmissions(db, orgId, examId);
     const doc = new PDFDocument({ margin: 40, size: "A4" });
     const chunks = [];
 

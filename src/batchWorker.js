@@ -50,7 +50,7 @@ async function getPdfPages(buffer, filename) {
 async function createBatchAndEnqueue({ files, examId, templateId, user, ip }) {
   const db = getDb();
   const orgId = user.organizationId || "org-default";
-  const exam = db.prepare("SELECT * FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId);
+  const exam = await db.get("SELECT * FROM examinations WHERE id = ? AND organization_id = ?", examId, orgId);
   if (!exam) {
     const err = new Error("Examination not found in your organization");
     err.status = 404;
@@ -81,22 +81,20 @@ async function createBatchAndEnqueue({ files, examId, templateId, user, ip }) {
     }
   }
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await db.tx(async (tx) => {
+    await tx.run(
       `INSERT INTO upload_batches (id, organization_id, exam_id, template_id, status, total_sheets, processed_sheets, failed_sheets, created_by, created_at)
-       VALUES (?, ?, ?, ?, 'processing', ?, 0, 0, ?, ?)`
-    ).run(batchId, orgId, exam.id, templateId || exam.omr_template_id || "std-omr-20", sheetRows.length, user.id, now);
-
-    const insSht = db.prepare(
-      `INSERT INTO uploaded_sheets (id, batch_id, organization_id, exam_id, original_filename, stored_path, image_hash, page_number, status, created_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`
+       VALUES (?, ?, ?, ?, 'processing', ?, 0, 0, ?, ?)`,
+      batchId, orgId, exam.id, templateId || exam.omr_template_id || "std-omr-20", sheetRows.length, user.id, now
     );
+
+    const insSql = `INSERT INTO uploaded_sheets (id, batch_id, organization_id, exam_id, original_filename, stored_path, image_hash, page_number, status, created_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'queued', ?)`;
     for (const s of sheetRows) {
-      insSht.run(s.id, batchId, orgId, exam.id, s.originalFilename, s.storedPath, s.imageHash, s.pageNumber, now);
+      await tx.run(insSql, s.id, batchId, orgId, exam.id, s.originalFilename, s.storedPath, s.imageHash, s.pageNumber, now);
     }
 
-    writeAuditLog(db, {
+    await writeAuditLog(tx, {
       userId: user.id,
       username: user.username,
       organizationId: orgId,
@@ -105,11 +103,7 @@ async function createBatchAndEnqueue({ files, examId, templateId, user, ip }) {
       details: { examId: exam.id, sheetCount: sheetRows.length },
       ip,
     });
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+  });
 
   // Trigger asynchronous background worker without blocking HTTP response
   setImmediate(() => processBatch(batchId, orgId, user.id));
@@ -121,11 +115,13 @@ async function processSingleSheet(sheet, batch, exam, tpl, templates, keyRows, u
   const orgId = batch.organization_id;
 
   // Duplicate check within same exam & organization
-  const existingDup = db
-    .prepare("SELECT id, student_name FROM submissions WHERE image_hash = ? AND exam_id = ? AND organization_id = ?")
-    .get(sheet.image_hash, exam.id, orgId);
+  const existingDup = await db.get(
+    "SELECT id, student_name FROM submissions WHERE image_hash = ? AND exam_id = ? AND organization_id = ?",
+    sheet.image_hash, exam.id, orgId
+  );
   if (existingDup) {
-    db.prepare("UPDATE uploaded_sheets SET status = 'duplicate', submission_id = ?, error_message = ?, processed_at = ? WHERE id = ?").run(
+    await db.run(
+      "UPDATE uploaded_sheets SET status = 'duplicate', submission_id = ?, error_message = ?, processed_at = ? WHERE id = ?",
       existingDup.id,
       `Duplicate of existing submission (${existingDup.student_name})`,
       new Date().toISOString(),
@@ -193,12 +189,10 @@ async function processSingleSheet(sheet, batch, exam, tpl, templates, keyRows, u
   const sName = sheet.original_filename.replace(/\.[^.\s]+(\s*\(Page \d+\))?$/i, "$1");
   const reviewStatus = graded.summary.uncertaintyCount > 0 && !exam.auto_finalize_uncertain ? "pending_review" : "approved";
 
-  db.exec("BEGIN;");
-  try {
-    db.prepare(
+  await db.tx(async (tx) => {
+    await tx.run(
       `INSERT INTO submissions (id, organization_id, exam_id, student_name, student_roll, set_code, earned, total, percentage, grade, passed, uncertainty_count, alignment_method, image_hash, review_status, original_path, annotated_path, correct_count, incorrect_count, blank_count, section_scores_json, graded_by, graded_at)
-       VALUES (?, ?, ?, ?, '-', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    ).run(
+       VALUES (?, ?, ?, ?, '-', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       subId,
       orgId,
       exam.id,
@@ -223,32 +217,25 @@ async function processSingleSheet(sheet, batch, exam, tpl, templates, keyRows, u
       now
     );
 
-    const insResp = db.prepare(
-      `INSERT INTO responses (id, submission_id, q_num, detected_answer, classification, confidence, fill_percentage, bubble_scores_json)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`
-    );
-    const insGr = db.prepare(
-      `INSERT INTO grading_results (id, submission_id, q_num, q_type, section, expected_answer, earned, max_points, status, requires_review)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-    );
+    const insRespSql = `INSERT INTO responses (id, submission_id, q_num, detected_answer, classification, confidence, fill_percentage, bubble_scores_json)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`;
+    const insGrSql = `INSERT INTO grading_results (id, submission_id, q_num, q_type, section, expected_answer, earned, max_points, status, requires_review)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`;
 
     for (const r of graded.results) {
-      insResp.run(`${subId}-r${r.q}`, subId, r.q, r.detected ?? null, r.omrStatus || r.classification, r.confidence, r.fill_percentage, JSON.stringify(r.bubble_scores || {}));
-      insGr.run(`${subId}-g${r.q}`, subId, r.q, r.type, r.section || "General", String(r.expected || ""), r.earned, r.points, r.status, r.requiresReview ? 1 : 0);
+      await tx.run(insRespSql, `${subId}-r${r.q}`, subId, r.q, r.detected ?? null, r.omrStatus || r.classification, r.confidence, r.fill_percentage, JSON.stringify(r.bubble_scores || {}));
+      await tx.run(insGrSql, `${subId}-g${r.q}`, subId, r.q, r.type, r.section || "General", String(r.expected || ""), r.earned, r.points, r.status, r.requiresReview ? 1 : 0);
     }
 
-    db.prepare("UPDATE uploaded_sheets SET status = 'completed', submission_id = ?, annotated_path = ?, processed_at = ? WHERE id = ?").run(
+    await tx.run(
+      "UPDATE uploaded_sheets SET status = 'completed', submission_id = ?, annotated_path = ?, processed_at = ? WHERE id = ?",
       subId,
       annotatedPath,
       now,
       sheet.id
     );
-    trackUsage(db, orgId, "sheets_processed", 1);
-    db.exec("COMMIT;");
-  } catch (err) {
-    db.exec("ROLLBACK;");
-    throw err;
-  }
+    await trackUsage(tx, orgId, "sheets_processed", 1);
+  });
 
   return { ok: true, submissionId: subId };
 }
@@ -259,10 +246,10 @@ async function processBatch(batchId, orgId, userId) {
   const db = getDb();
 
   try {
-    const batch = db.prepare("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?").get(batchId, orgId);
+    const batch = await db.get("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?", batchId, orgId);
     if (!batch) return;
-    const exam = db.prepare("SELECT * FROM examinations WHERE id = ?").get(batch.exam_id);
-    const templates = db.prepare("SELECT * FROM omr_templates WHERE organization_id = ? OR organization_id = 'org-default'").all().map((t) => ({
+    const exam = await db.get("SELECT * FROM examinations WHERE id = ?", batch.exam_id);
+    const templates = (await db.all("SELECT * FROM omr_templates WHERE organization_id = ? OR organization_id = 'org-default'", orgId)).map((t) => ({
       id: t.id,
       template_id: t.id,
       name: t.name,
@@ -271,12 +258,14 @@ async function processBatch(batchId, orgId, userId) {
       calibration: safeJson(t.calibration_json, {}),
     }));
     const tpl = templates.find((t) => t.id === (batch.template_id || exam.omr_template_id)) || templates[0];
-    const keyRows = db
-      .prepare("SELECT q_num AS q, q_type AS type, section, expected_answer AS answer, points, keywords, rubric_json, partial_credit FROM questions WHERE exam_id = ? ORDER BY q_num ASC")
-      .all(exam.id)
-      .map((q) => ({ ...q, partialCredit: Boolean(q.partial_credit), rubric: safeJson(q.rubric_json, []) }));
+    const keyRows = (
+      await db.all(
+        "SELECT q_num AS q, q_type AS type, section, expected_answer AS answer, points, keywords, rubric_json, partial_credit FROM questions WHERE exam_id = ? ORDER BY q_num ASC",
+        exam.id
+      )
+    ).map((q) => ({ ...q, partialCredit: Boolean(q.partial_credit), rubric: safeJson(q.rubric_json, []) }));
 
-    const pending = db.prepare("SELECT * FROM uploaded_sheets WHERE batch_id = ? AND status = 'queued' ORDER BY created_at ASC").all(batchId);
+    const pending = await db.all("SELECT * FROM uploaded_sheets WHERE batch_id = ? AND status = 'queued' ORDER BY created_at ASC", batchId);
 
     const CONCURRENCY = Math.max(1, Math.min(4, Number(process.env.BATCH_CONCURRENCY) || 2));
     let idx = 0;
@@ -284,26 +273,27 @@ async function processBatch(batchId, orgId, userId) {
     async function worker() {
       while (idx < pending.length) {
         const sheet = pending[idx++];
-        db.prepare("UPDATE uploaded_sheets SET status = 'processing', error_message = NULL WHERE id = ?").run(sheet.id);
+        await db.run("UPDATE uploaded_sheets SET status = 'processing', error_message = NULL WHERE id = ?", sheet.id);
         try {
           await processSingleSheet(sheet, batch, exam, tpl, templates, keyRows, userId);
         } catch (err) {
-          db.prepare("UPDATE uploaded_sheets SET status = 'failed', error_message = ?, processed_at = ? WHERE id = ?").run(
+          await db.run(
+            "UPDATE uploaded_sheets SET status = 'failed', error_message = ?, processed_at = ? WHERE id = ?",
             err.message || "Processing failed",
             new Date().toISOString(),
             sheet.id
           );
         }
         // Update batch counters after each sheet
-        const counts = db
-          .prepare(
-            `SELECT
-              SUM(CASE WHEN status IN ('completed', 'duplicate') THEN 1 ELSE 0 END) AS done_cnt,
-              SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
-             FROM uploaded_sheets WHERE batch_id = ?`
-          )
-          .get(batchId);
-        db.prepare("UPDATE upload_batches SET processed_sheets = ?, failed_sheets = ? WHERE id = ?").run(
+        const counts = await db.get(
+          `SELECT
+            SUM(CASE WHEN status IN ('completed', 'duplicate') THEN 1 ELSE 0 END) AS done_cnt,
+            SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
+           FROM uploaded_sheets WHERE batch_id = ?`,
+          batchId
+        );
+        await db.run(
+          "UPDATE upload_batches SET processed_sheets = ?, failed_sheets = ? WHERE id = ?",
           counts.done_cnt || 0,
           counts.fail_cnt || 0,
           batchId
@@ -313,31 +303,30 @@ async function processBatch(batchId, orgId, userId) {
 
     await Promise.all(Array.from({ length: CONCURRENCY }, () => worker()));
 
-    const finalCounts = db
-      .prepare(
-        `SELECT
-          SUM(CASE WHEN status IN ('completed', 'duplicate') THEN 1 ELSE 0 END) AS done_cnt,
-          SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
-         FROM uploaded_sheets WHERE batch_id = ?`
-      )
-      .get(batchId);
+    const finalCounts = await db.get(
+      `SELECT
+        SUM(CASE WHEN status IN ('completed', 'duplicate') THEN 1 ELSE 0 END) AS done_cnt,
+        SUM(CASE WHEN status = 'failed' THEN 1 ELSE 0 END) AS fail_cnt
+       FROM uploaded_sheets WHERE batch_id = ?`,
+      batchId
+    );
     const finalStatus = (finalCounts.fail_cnt || 0) > 0 && (finalCounts.done_cnt || 0) === 0 ? "failed" : (finalCounts.fail_cnt || 0) > 0 ? "completed_with_errors" : "completed";
-    db.prepare("UPDATE upload_batches SET status = ?, completed_at = ? WHERE id = ?").run(finalStatus, new Date().toISOString(), batchId);
+    await db.run("UPDATE upload_batches SET status = ?, completed_at = ? WHERE id = ?", finalStatus, new Date().toISOString(), batchId);
   } finally {
     activeBatchRuns.delete(batchId);
   }
 }
 
-function retryFailedInBatch(batchId, orgId, userId) {
+async function retryFailedInBatch(batchId, orgId, userId) {
   const db = getDb();
-  const batch = db.prepare("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?").get(batchId, orgId);
+  const batch = await db.get("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?", batchId, orgId);
   if (!batch) {
     const err = new Error("Batch not found");
     err.status = 404;
     throw err;
   }
-  const info = db.prepare("UPDATE uploaded_sheets SET status = 'queued', error_message = NULL WHERE batch_id = ? AND status = 'failed'").run(batchId);
-  db.prepare("UPDATE upload_batches SET status = 'processing', completed_at = NULL WHERE id = ?").run(batchId);
+  const info = await db.run("UPDATE uploaded_sheets SET status = 'queued', error_message = NULL WHERE batch_id = ? AND status = 'failed'", batchId);
+  await db.run("UPDATE upload_batches SET status = 'processing', completed_at = NULL WHERE id = ?", batchId);
   if (info.changes > 0) {
     setImmediate(() => processBatch(batchId, orgId, userId));
   }

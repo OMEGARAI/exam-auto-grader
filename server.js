@@ -1,15 +1,15 @@
 const express = require("express");
 const fs = require("fs");
 const path = require("path");
-const { initDb } = require("./src/db");
+const { initDb, isPostgres } = require("./src/db");
 const { securityHeaders, createRateLimiter, attachSession } = require("./src/security");
 const { getGroqConfig } = require("./src/groqService");
 const authRoutes = require("./src/routes/auth");
 const examRoutes = require("./src/routes/exams");
 const gradingRoutes = require("./src/routes/grading");
 
-function createApp(options = {}) {
-  initDb(options.dbPath);
+async function createApp(options = {}) {
+  await initDb(options.dbPath);
 
   const app = express();
   const OMR_SERVICE_URL = process.env.OMR_SERVICE_URL || "http://127.0.0.1:8001";
@@ -34,7 +34,7 @@ function createApp(options = {}) {
     }
     res.json({
       ok: true,
-      database: "sqlite",
+      database: isPostgres() ? "postgres" : "sqlite",
       omrServiceOnline: omrOk,
       groqConfigured: getGroqConfig().configured,
       groqModel: getGroqConfig().model,
@@ -69,10 +69,16 @@ if (require.main === module) {
   }
   const PORT = process.env.PORT || 8765;
   const HOST = process.env.HOST || "0.0.0.0";
-  const app = createApp();
-  app.listen(PORT, HOST, () => {
-    console.log(`Exam Auto-Grader Pro backend running at http://${HOST}:${PORT}`);
-  });
+  createApp()
+    .then((app) => {
+      app.listen(PORT, HOST, () => {
+        console.log(`Exam Auto-Grader Pro backend running at http://${HOST}:${PORT}`);
+      });
+    })
+    .catch((err) => {
+      console.error("Failed to start server:", err);
+      process.exit(1);
+    });
 }
 
 module.exports = { createApp };

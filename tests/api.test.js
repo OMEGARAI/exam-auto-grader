@@ -26,7 +26,7 @@ async function loginAs(username, password) {
 describe("Exam Auto-Grader Pro — Security, SQLite, Grading & API Suite", () => {
   before(async () => {
     tempDbPath = path.join(os.tmpdir(), `eag_test_${Date.now()}.db`);
-    const app = createApp({ dbPath: tempDbPath, rateLimitMax: 2000 });
+    const app = await createApp({ dbPath: tempDbPath, rateLimitMax: 2000 });
     await new Promise((resolve) => {
       server = app.listen(0, "127.0.0.1", () => {
         const addr = server.address();
