@@ -266,10 +266,52 @@ describe("Exam Auto-Grader Pro — Security, SQLite, Grading & API Suite", () =>
     assert.equal(xlsxR.status, 200);
     const xlsxBuf = Buffer.from(await xlsxR.arrayBuffer());
     assert.equal(xlsxBuf.subarray(0, 2).toString("ascii"), "PK"); // valid ZIP/XLSX
+    const ExcelJS = require("exceljs");
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(xlsxBuf);
+    assert.ok(wb.getWorksheet("Student Rankings"));
 
     const pdfR = await fetch(`${baseUrl}/api/exports/pdf`, { headers: { Cookie: teacherA.cookie } });
     assert.equal(pdfR.status, 200);
     const pdfBuf = Buffer.from(await pdfR.arrayBuffer());
     assert.equal(pdfBuf.subarray(0, 4).toString("ascii"), "%PDF");
+  });
+
+  it("neutralizes Excel formula payloads in .xlsx exports and returns 404 for unknown batch IDs", async () => {
+    const teacher = await loginAs("teacher", "Teacher@1234");
+    const subRes = await fetch(`${baseUrl}/api/submissions`, {
+      method: "POST",
+      headers: { Cookie: teacher.cookie, "x-csrf-token": teacher.csrf, "Content-Type": "application/json" },
+      body: JSON.stringify({
+        examId: "general-science-101",
+        studentName: "=CMD('calc')",
+        studentId: "+123",
+        earned: 2,
+        total: 2,
+        percentage: 100,
+        grade: "A",
+        passed: true,
+        results: [{ q: 1, section: "Sec1", type: "mcq", expected: "B", detected: "B", earned: 2, points: 2, status: "correct" }],
+      }),
+    });
+    assert.equal(subRes.status, 201);
+
+    const xlsxR = await fetch(`${baseUrl}/api/exports/xlsx`, { headers: { Cookie: teacher.cookie } });
+    assert.equal(xlsxR.status, 200);
+    const ExcelJS = require("exceljs");
+    const wb = new ExcelJS.Workbook();
+    await wb.xlsx.load(Buffer.from(await xlsxR.arrayBuffer()));
+    const ws = wb.getWorksheet("Student Rankings");
+    const values = [];
+    ws.eachRow((row) => values.push(row.values));
+    const formulaRow = values.find((v) => String(v[2] || "").includes("CMD"));
+    assert.ok(formulaRow, "Expected student row in Excel worksheet");
+    assert.equal(formulaRow[2], "'=CMD('calc')");
+    assert.equal(formulaRow[3], "'+123");
+
+    const missingBatch = await fetch(`${baseUrl}/api/batches/does-not-exist-999`, {
+      headers: { Cookie: teacher.cookie },
+    });
+    assert.equal(missingBatch.status, 404);
   });
 });

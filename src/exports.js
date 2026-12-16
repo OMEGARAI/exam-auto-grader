@@ -6,6 +6,11 @@
 const ExcelJS = require("exceljs");
 const PDFDocument = require("pdfkit");
 
+function safeExcelText(val) {
+  const s = String(val ?? "");
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
 function csvCell(val) {
   let s = String(val ?? "");
   if (/^[=+\-@]/.test(s)) s = "'" + s;
@@ -137,9 +142,9 @@ async function buildExcelBuffer(db, orgId, examId, analytics) {
   rows.forEach((s) => {
     resSheet.addRow({
       rank: s.rank,
-      name: s.student_name,
-      roll: s.student_roll,
-      exam: s.exam_name || "Exam",
+      name: safeExcelText(s.student_name),
+      roll: safeExcelText(s.student_roll),
+      exam: safeExcelText(s.exam_name || "Exam"),
       earned: s.earned,
       total: s.total,
       pct: s.percentage,

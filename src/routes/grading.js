@@ -539,7 +539,11 @@ function persistSubmissionTx(db, payload, user, ip) {
   const validExam =
     db.prepare("SELECT * FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId) ||
     db.prepare("SELECT * FROM examinations WHERE organization_id = ? LIMIT 1").get(orgId);
-  if (!validExam) throw new Error("No examination exists in your organization");
+  if (!validExam) {
+    const err = new Error("No examination exists in your organization");
+    err.status = 400;
+    throw err;
+  }
 
   const subId = "sub-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
   const now = new Date().toISOString();

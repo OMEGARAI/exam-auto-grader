@@ -111,12 +111,17 @@ function securityHeaders(req, res, next) {
   next();
 }
 
-// Sliding-window rate limiter
+// Sliding-window rate limiter with bounded memory cleanup
 function createRateLimiter({ windowMs = 60_000, max = 180 } = {}) {
   const hits = new Map();
   return (req, res, next) => {
     const key = req.ip || "local";
     const now = Date.now();
+    if (hits.size > 2000) {
+      for (const [k, arr] of hits.entries()) {
+        if (!arr.length || now - arr[arr.length - 1] >= windowMs) hits.delete(k);
+      }
+    }
     const record = hits.get(key) || [];
     const recent = record.filter((t) => now - t < windowMs);
     recent.push(now);

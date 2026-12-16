@@ -51,7 +51,11 @@ async function createBatchAndEnqueue({ files, examId, templateId, user, ip }) {
   const db = getDb();
   const orgId = user.organizationId || "org-default";
   const exam = db.prepare("SELECT * FROM examinations WHERE id = ? AND organization_id = ?").get(examId, orgId);
-  if (!exam) throw new Error("Examination not found in your organization");
+  if (!exam) {
+    const err = new Error("Examination not found in your organization");
+    err.status = 404;
+    throw err;
+  }
 
   const batchId = "bat-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
   const now = new Date().toISOString();
@@ -186,7 +190,7 @@ async function processSingleSheet(sheet, batch, exam, tpl, templates, keyRows, u
 
   const subId = "sub-" + Date.now() + "-" + Math.random().toString(36).slice(2, 6);
   const now = new Date().toISOString();
-  const sName = sheet.original_filename.replace(/\.[^.]+$/, "");
+  const sName = sheet.original_filename.replace(/\.[^.\s]+(\s*\(Page \d+\))?$/i, "$1");
   const reviewStatus = graded.summary.uncertaintyCount > 0 && !exam.auto_finalize_uncertain ? "pending_review" : "approved";
 
   db.exec("BEGIN;");
@@ -327,7 +331,11 @@ async function processBatch(batchId, orgId, userId) {
 function retryFailedInBatch(batchId, orgId, userId) {
   const db = getDb();
   const batch = db.prepare("SELECT * FROM upload_batches WHERE id = ? AND organization_id = ?").get(batchId, orgId);
-  if (!batch) throw new Error("Batch not found");
+  if (!batch) {
+    const err = new Error("Batch not found");
+    err.status = 404;
+    throw err;
+  }
   const info = db.prepare("UPDATE uploaded_sheets SET status = 'queued', error_message = NULL WHERE batch_id = ? AND status = 'failed'").run(batchId);
   db.prepare("UPDATE upload_batches SET status = 'processing', completed_at = NULL WHERE id = ?").run(batchId);
   if (info.changes > 0) {
